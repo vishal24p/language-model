@@ -1,76 +1,70 @@
 
-"""Evaluate baseline, residual, and residual MLP language models."""
+"""Evaluate all model checkpoints using fixed validation windows."""
 
+import argparse
 import hashlib
 import json
 import math
-import sys
 from pathlib import Path
 
 import numpy as np
 import torch
 import torch.nn.functional as F
 
-from language_model.models import (
-    SingleHeadLanguageModel,
-    ResidualSingleHeadLanguageModel,
-    ResidualMLPLanguageModel,
-)
 from language_model.data import val_data
-
 from language_model.models import (
     SingleHeadLanguageModel,
     ResidualSingleHeadLanguageModel,
     ResidualMLPLanguageModel,
     FourHeadResidualMLPLanguageModel,
+    FourHeadPreLNLanguageModel,
 )
 
-CHECKPOINT_PATH = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(
-    "experiments/exp03_learning_rate/models/exp03_lr_3e-4_50k.pt"
-)
 
 VAL_PATH = Path("data/val.bin")
-OUTPUT_PATH = CHECKPOINT_PATH.parent.parent / "evaluations" / f"{CHECKPOINT_PATH.stem}.json"
-
 EVAL_WINDOWS = 1024
 BATCH_SIZE = 32
 
+MODEL_CLASSES = {
+    "baseline": SingleHeadLanguageModel,
+    "residual": ResidualSingleHeadLanguageModel,
+    "residual_mlp": ResidualMLPLanguageModel,
+    "residual_mlp_4head": FourHeadResidualMLPLanguageModel,
+    "residual_mlp_4head_prenorm": FourHeadPreLNLanguageModel,
+}
 
-def evaluate():
+
+def evaluate(checkpoint_path: Path):
+    if not checkpoint_path.is_file():
+        raise FileNotFoundError(
+            f"Checkpoint not found: {checkpoint_path}"
+        )
+
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
     checkpoint = torch.load(
-        CHECKPOINT_PATH,
-        map_location=device,
+        checkpoint_path,
+        map_location="cpu",
         weights_only=True,
     )
 
     config = checkpoint["config"]
     context = config["context_length"]
-
     architecture = checkpoint.get("architecture", "baseline")
 
-    if architecture == "baseline":
-        model = SingleHeadLanguageModel(**config).to(device)
-    elif architecture == "residual":
-        model = ResidualSingleHeadLanguageModel(**config).to(device)
-    elif architecture == "residual_mlp":
-        model = ResidualMLPLanguageModel(**config).to(device)
-    elif architecture == "residual_mlp_4head":
-        model = FourHeadResidualMLPLanguageModel(**config).to(device)
-    else:
-        raise ValueError(f"Unknown architecture: {architecture}")
+    if architecture not in MODEL_CLASSES:
+        raise ValueError(
+            f"Unknown architecture: {architecture}"
+        )
 
+    model = MODEL_CLASSES[architecture](**config).to(device)
     model.load_state_dict(checkpoint["model_state_dict"])
     model.eval()
 
-    # Fixed validation windows for a fair comparison.
     last_start = len(val_data) - context - 1
 
     if last_start < 0:
-        raise ValueError(
-            "Validation data is shorter than one context window."
-        )
+        raise ValueError("Validation data is too short.")
 
     starts = np.linspace(
         0,
@@ -84,17 +78,17 @@ def evaluate():
     total = 0
 
     with torch.inference_mode():
-        for offset in range(0, len(starts), BATCH_SIZE):
-            batch_starts = starts[offset:offset + BATCH_SIZE]
+        for offset in range(0, EVAL_WINDOWS, BATCH_SIZE):
+            sample = starts[offset:offset + BATCH_SIZE]
 
             x = np.stack([
                 val_data[int(s):int(s) + context]
-                for s in batch_starts
+                for s in sample
             ])
 
             y = np.stack([
                 val_data[int(s) + 1:int(s) + context + 1]
-                for s in batch_starts
+                for s in sample
             ])
 
             x = torch.from_numpy(
@@ -121,8 +115,8 @@ def evaluate():
 
     val_loss = loss_sum / total
 
-    results = {
-        "checkpoint": CHECKPOINT_PATH.as_posix(),
+    result = {
+        "checkpoint": checkpoint_path.as_posix(),
         "architecture": architecture,
         "train_steps": checkpoint.get("train_steps"),
         "validation_file": str(VAL_PATH),
@@ -137,19 +131,45 @@ def evaluate():
         "top1_accuracy_percent": 100 * correct / total,
     }
 
-    OUTPUT_PATH.parent.mkdir(
+    output_path = (
+        checkpoint_path.parent.parent
+        / "evaluations"
+        / f"{checkpoint_path.stem}.json"
+    )
+
+    output_path.parent.mkdir(
         parents=True,
         exist_ok=True,
     )
 
-    OUTPUT_PATH.write_text(
-        json.dumps(results, indent=2) + "\n",
+    output_path.write_text(
+        json.dumps(result, indent=2) + "\n",
         encoding="utf-8",
     )
 
-    print(json.dumps(results, indent=2))
-    print(f"Saved results to: {OUTPUT_PATH}")
+    print(json.dumps(result, indent=2))
+    print(f"Saved results to: {output_path}")
+
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser()
+
+    parser.add_argument(
+        "checkpoint",
+        nargs="?",
+        type=Path,
+        default=Path(
+            "experiments/exp03_learning_rate/models/"
+            "exp03_lr_3e-4_50k.pt"
+        ),
+        help="Path to model checkpoint",
+    )
+
+    args = parser.parse_args()
+    evaluate(args.checkpoint)
 
 
 if __name__ == "__main__":
-    evaluate()
+    main()

@@ -1,5 +1,5 @@
 
-import torch as t
+import torch
 import torch.nn as nn
 
 
@@ -13,8 +13,8 @@ class SingleHeadAttention(nn.Module):
 
         self.head_size = head_size
 
-        causal_mask = t.tril(
-            t.ones(context_length, context_length, dtype=t.bool)
+        causal_mask = torch.tril(
+            torch.ones(context_length, context_length, dtype=torch.bool)
         )
         self.register_buffer("causal_mask", causal_mask)
 
@@ -33,7 +33,7 @@ class SingleHeadAttention(nn.Module):
             ~mask, float("-inf")
         )
 
-        attention_weights = t.softmax(attention_scores, dim=-1)
+        attention_weights = torch.softmax(attention_scores, dim=-1)
 
         context = attention_weights @ value
         return context
@@ -62,7 +62,7 @@ class SingleHeadLanguageModel(nn.Module):
         if sequence_length > self.context_length:
             raise ValueError("Sequence length exceeds context length.")
 
-        positions = t.arange(
+        positions = torch.arange(
             sequence_length, device=token_ids.device
         )
 
@@ -96,7 +96,7 @@ class ResidualSingleHeadLanguageModel(SingleHeadLanguageModel):
         if sequence_length > self.context_length:
             raise ValueError("Sequence length exceeds context length.")
 
-        positions = t.arange(
+        positions = torch.arange(
             sequence_length, device=token_ids.device
         )
 
@@ -130,7 +130,7 @@ class ResidualMLPLanguageModel(ResidualSingleHeadLanguageModel):
         if sequence_length > self.context_length:
             raise ValueError("Sequence length exceeds context length.")
 
-        positions = t.arange(sequence_length, device=token_ids.device)
+        positions = torch.arange(sequence_length, device=token_ids.device)
         x = self.token_embedding(token_ids) + self.position_embedding(positions)
 
         x = x + self.attention(x)
@@ -175,7 +175,7 @@ class FourHeadAttention(SingleHeadAttention):
         ]
         scores = scores.masked_fill(~mask, float("-inf"))
 
-        weights = t.softmax(scores, dim=-1)
+        weights = torch.softmax(scores, dim=-1)
         context = weights @ value
 
         # Combine the four heads back into 64 features.
@@ -201,3 +201,37 @@ class FourHeadResidualMLPLanguageModel(ResidualMLPLanguageModel):
         self.attention.load_state_dict(
             original_attention.state_dict()
         )
+
+
+
+class FourHeadPreLNLanguageModel(FourHeadResidualMLPLanguageModel):
+    """Experiment 13: Four-head attention + MLP + Pre-LayerNorm."""
+
+    def __init__(self, vocab_size, context_length, embed_dim, head_size):
+        super().__init__(vocab_size, context_length, embed_dim, head_size)
+
+        self.ln1 = nn.LayerNorm(embed_dim)
+        self.ln2 = nn.LayerNorm(embed_dim)
+        self.ln_final = nn.LayerNorm(embed_dim)
+
+    def forward(self, token_ids):
+        _, seq_len = token_ids.shape
+
+        if seq_len > self.context_length:
+            raise ValueError("Sequence length exceeds context length.")
+
+        positions = torch.arange(seq_len, device=token_ids.device)
+
+        x = (
+            self.token_embedding(token_ids)
+            + self.position_embedding(positions)
+        )
+
+        # Attention with Pre-LayerNorm
+        x = x + self.attention(self.ln1(x))
+
+        # MLP with Pre-LayerNorm
+        x = x + self.mlp(self.ln2(x))
+
+        # Final normalization
+        return self.lm_head(self.ln_final(x))

@@ -17,9 +17,7 @@ TOKENIZER_MODEL_PATH = (
     / "tokenizer_model.json"
 )
 
-CHECKPOINT_PATH = Path(
-    "experiments/exp09_multihead/models/exp09_residual_mlp_4head_75k.pt"
-)
+CHECKPOINT_PATH = Path("experiments\\exp11_model_width\\models\\exp11_4head_mlp_128d_75k.pt")
 
 
 # Generation settings
